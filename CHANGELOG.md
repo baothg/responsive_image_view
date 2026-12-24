@@ -1,3 +1,9 @@
+## 0.1.1
+
+* `seed()` no longer waits for running jobs — writes are atomic, so a stalled download can't block it.
+* `ImageHub.isCached` / `ResponsiveImageView.isCached(cacheKey)`: read-only cache check (org/svg).
+* `localFile` dartdoc now matches the keep-by-default behavior.
+
 ## 0.1.0
 
 * **Breaking**: `deleteLocalOnLoad` now defaults to `false` — caller files are kept. Pass `deleteLocalOnLoad: true` to keep the old behavior.

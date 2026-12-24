@@ -266,16 +266,6 @@ class ImageHub {
   Future<bool> seed(String cacheKey, File file, {Size? screenPx}) async {
     try {
       final key = keyOf('', cacheKey);
-      // An in-flight job for this key may be producing 'org' already —
-      // wait for it so seed reuses its result instead of racing it.
-      if (_runningKeys.contains(key)) {
-        try {
-          await Future.wait([
-            for (final j in _jobs.values)
-              if (j.key == key) j.completer.future,
-          ]);
-        } catch (_) {}
-      }
       if (await cache.get(key, 'svg') != null ||
           await cache.get(key, 'org') != null) {
         // Seeded content makes any recorded failure for this key stale.
@@ -295,6 +285,18 @@ class ImageHub {
       await _storeOriginal(key, px, file, copy: true);
       _failures.removeWhere((id, _) => id.startsWith('${key}_'));
       return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Read-only check: is the full content for [cacheKey] (org or svg) in
+  /// the cache? Never writes, never starts a job, never throws.
+  Future<bool> isCached(String cacheKey) async {
+    try {
+      final key = keyOf('', cacheKey);
+      return await cache.get(key, 'svg') != null ||
+          await cache.get(key, 'org') != null;
     } catch (_) {
       return false;
     }

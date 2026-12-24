@@ -64,9 +64,9 @@ class ResponsiveImageView extends StatefulWidget {
   /// A local file shown as the placeholder until the network image's first
   /// frame decodes — e.g. a just-captured photo awaiting its uploaded copy.
   /// Skipped entirely when missing or undecodable (falls back to the
-  /// preview/skeleton chain). Once the network image renders, the file is
-  /// target). Pass [deleteLocalOnLoad]: true to delete it once the image
-  /// renders (kept for the pre-0.1.0 behavior).
+  /// preview/skeleton chain). The file is deleted once the image renders
+  /// only when [deleteLocalOnLoad] is true (never when it is the same path
+  /// as the loaded target).
   final File? localFile;
 
   /// A local file that IS this url's content (e.g. the photo just uploaded

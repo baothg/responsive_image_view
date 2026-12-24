@@ -87,6 +87,12 @@ class _FlakyDownloader extends Downloader {
   }
 }
 
+class _NeverDownloader extends Downloader {
+  @override
+  Future<void> download(String url, File target, {UrlRefresher? refresher}) =>
+      Completer<void>().future; // never completes
+}
+
 class _NotFoundDownloader extends Downloader {
   int calls = 0;
   @override
@@ -1126,24 +1132,38 @@ void main() {
       expect(nf.calls, 1); // still remembered: no second download
     });
 
-    test('seed waits for a running job of the same key', () async {
-      final rs = _FakeResizer();
+    test('seed completes even while a same-key job is stalled', () async {
       final hub = ImageHub(
         cache: DiskCache(directory: dir),
-        downloader: _FakeDownloader(), // slow write -> job in flight
-        resizer: rs,
+        downloader: _NeverDownloader(), // the download never finishes
+        resizer: _FakeResizer(),
       );
       const px = Size(1200, 2400);
       final req = hub.request('u', 0, px, cacheKey: 'sj');
       await Future<void>.delayed(const Duration(milliseconds: 100));
       final src = File('${dir.path}/sj.png')..writeAsBytesSync([7, 7, 7]);
-      final seeded = hub.seed('sj', src);
-      await Future.wait([req.future.then((_) {}), seeded]);
-      expect(await seeded, isTrue);
-      // xs + 3 buckets exactly once — seed did not redo the resize work.
-      expect(rs.sizes.length, 4);
+      // Must not block behind the stalled download.
+      final ok = await hub.seed('sj', src).timeout(const Duration(seconds: 2));
+      expect(ok, isTrue);
       final key = DiskCache.hash('sj');
       expect(await hub.cache.get(key, 'org'), isNotNull);
+      req.cancel();
+    });
+
+    test('isCached is read-only: false before seed, true after', () async {
+      final cache = DiskCache(directory: dir);
+      final hub = ImageHub(
+        cache: cache,
+        downloader: _FailingDownloader(),
+        resizer: _FakeResizer(),
+      );
+      expect(await hub.isCached('ic'), isFalse);
+      final before = dir.listSync().length;
+      await hub.isCached('ic');
+      expect(dir.listSync().length, before); // no new files
+      final src = File('${dir.path}/ic.png')..writeAsBytesSync([7, 7, 7]);
+      expect(await hub.seed('ic', src), isTrue);
+      expect(await hub.isCached('ic'), isTrue);
     });
 
     test('cancelled queued job is dropped', () async {
