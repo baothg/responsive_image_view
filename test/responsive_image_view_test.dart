@@ -778,19 +778,25 @@ void main() {
       final dl = _RawDownloader(utf8.encode('should-not-be-read'));
       final rs = _FakeResizer();
       final hub = ImageHub(cache: cache, downloader: dl, resizer: rs);
-      final local = File('${dir.path}/ls.png')..writeAsBytesSync([7, 7, 7]);
+      final localDir = Directory.systemTemp.createTempSync('ri_ls');
+      final local = File('${localDir.path}/ls.png')
+        ..writeAsBytesSync([7, 7, 7]);
       const px = Size(1200, 2400);
       final r = await hub
           .request('u', 0, px, cacheKey: 'ls', localSource: local)
           .future;
       expect(r.svg, isFalse);
       expect(dl.calls, 0); // nothing was downloaded
-      // The bucket was processed FROM the local file.
+      // Buckets were produced FROM the cached org copy of the local file.
       expect(rs.sources, isNotEmpty);
-      expect(rs.sources.first, local.path);
+      expect(rs.sources.first, endsWith('_org.img'));
       final key = DiskCache.hash('ls');
+      expect(await cache.get(key, 'org'), isNotNull);
       expect(await cache.get(key, 'b0'), isNotNull);
       expect(hub.peek('u', 0, cacheKey: 'ls'), isNotNull);
+      // The caller's file was copied, never moved or deleted.
+      expect(local.existsSync(), isTrue);
+      localDir.deleteSync(recursive: true);
     });
 
     test('unusable localSource falls back to a real download', () async {
@@ -886,6 +892,114 @@ void main() {
         expect(r.svg, isFalse);
         expect(resolves, 0); // resolution deferred and never needed
         expect(dl.calls, 0);
+      },
+    );
+
+    test('seed caches the original; later requests never download', () async {
+      final cache = DiskCache(directory: dir);
+      final dl = _RawDownloader(utf8.encode('should-not-be-read'));
+      final hub = ImageHub(
+        cache: cache,
+        downloader: dl,
+        resizer: _FakeResizer(),
+      );
+      final src = File('${dir.path}/seed_src.png')..writeAsBytesSync([7, 7, 7]);
+      // Keep the source outside the cache dir shape-wise is irrelevant —
+      // seed() copies; assert it survives.
+      expect(await hub.seed('sk', src), isTrue);
+      expect(src.existsSync(), isTrue);
+      final key = DiskCache.hash('sk');
+      expect(await cache.get(key, 'org'), isNotNull);
+      expect(await cache.get(key, 'xs'), isNotNull);
+      const px = Size(1200, 2400);
+      for (var tier = 0; tier < 3; tier++) {
+        final r = await hub.request('u', tier, px, cacheKey: 'sk').future;
+        expect(r.svg, isFalse);
+      }
+      final r = await hub
+          .request('u', 0, px, cacheKey: 'sk', original: true)
+          .future;
+      expect(r.svg, isFalse);
+      expect(dl.calls, 0); // every request served from the seeded org
+    });
+
+    test('seed returns false and caches nothing for a missing file', () async {
+      final cache = DiskCache(directory: dir);
+      final hub = ImageHub(
+        cache: cache,
+        downloader: _FailingDownloader(),
+        resizer: _FakeResizer(),
+      );
+      expect(await hub.seed('sk', File('/nonexistent/x.png')), isFalse);
+      final key = DiskCache.hash('sk');
+      expect(await cache.get(key, 'org'), isNull);
+      expect(await cache.get(key, 'xs'), isNull);
+    });
+
+    test('seed returns false for an undecodable file', () async {
+      final cache = DiskCache(directory: dir);
+      final hub = ImageHub(
+        cache: cache,
+        downloader: _FailingDownloader(),
+        resizer: _FakeResizer(),
+      );
+      final bad = File('${dir.path}/bad.png')..writeAsBytesSync([0, 0]);
+      expect(await hub.seed('sk', bad), isFalse);
+      expect(bad.existsSync(), isTrue);
+      final key = DiskCache.hash('sk');
+      expect(await cache.get(key, 'org'), isNull);
+    });
+
+    test('localSource in original mode keeps the caller file', () async {
+      final cache = DiskCache(directory: dir);
+      final dl = _RawDownloader(utf8.encode('should-not-be-read'));
+      final hub = ImageHub(
+        cache: cache,
+        downloader: dl,
+        resizer: _FakeResizer(),
+      );
+      final localDir = Directory.systemTemp.createTempSync('ri_lo');
+      final local = File('${localDir.path}/o.png')..writeAsBytesSync([7, 7, 7]);
+      const px = Size(1200, 2400);
+      final r = await hub
+          .request(
+            'u',
+            0,
+            px,
+            cacheKey: 'lo',
+            localSource: local,
+            original: true,
+          )
+          .future;
+      expect(r.svg, isFalse);
+      expect(dl.calls, 0);
+      expect(local.existsSync(), isTrue); // copied, not moved
+      localDir.deleteSync(recursive: true);
+    });
+
+    test(
+      'localSource in bucket mode serves a later original without download',
+      () async {
+        final cache = DiskCache(directory: dir);
+        final dl = _RawDownloader(utf8.encode('should-not-be-read'));
+        final hub = ImageHub(
+          cache: cache,
+          downloader: dl,
+          resizer: _FakeResizer(),
+        );
+        final localDir = Directory.systemTemp.createTempSync('ri_lb');
+        final local = File('${localDir.path}/b.png')
+          ..writeAsBytesSync([7, 7, 7]);
+        const px = Size(1200, 2400);
+        await hub
+            .request('u', 0, px, cacheKey: 'lb', localSource: local)
+            .future;
+        final r = await hub
+            .request('u', 0, px, cacheKey: 'lb', original: true)
+            .future;
+        expect(r.svg, isFalse);
+        expect(dl.calls, 0); // org came from the seeded local source
+        localDir.deleteSync(recursive: true);
       },
     );
 
@@ -1651,6 +1765,48 @@ void main() {
     await t.pump();
     await t.pump();
     expect(find.byType(ResponsiveImageSkeleton), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('deleteLocalOnLoad: false keeps the local file', (t) async {
+    final dir = Directory.systemTemp.createTempSync('ri_dl');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final png = img.encodePng(img.Image(width: 8, height: 8));
+    final local = File('${dir.path}/keep.png')..writeAsBytesSync(png);
+    final key = DiskCache.hash('loc-keep');
+    final cache = DiskCache(directory: dir);
+    await t.runAsync(() => cache.put(key, 'b0', png));
+    late ImageHub hub;
+    await t.runAsync(() async {
+      hub = ImageHub(cache: cache, downloader: _FailingDownloader());
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    ImageHub.instance = hub;
+    await t.runAsync(() async {
+      await t.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            width: 72,
+            height: 72,
+            child: ResponsiveImageView(
+              'http://x/n.jpg',
+              cacheKey: 'loc-keep',
+              width: 72,
+              height: 72,
+              localFile: local,
+              deleteLocalOnLoad: false,
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await t.pump();
+    });
+    await t.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(local.existsSync(), isTrue); // opt-out: file survives
     expect(t.takeException(), isNull);
   });
 }

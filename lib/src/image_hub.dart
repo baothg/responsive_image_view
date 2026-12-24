@@ -251,6 +251,33 @@ class ImageHub {
     return xs == null ? null : (file: xs.$1, variant: 'xs');
   }
 
+  /// Copies [file] into the cache as the untouched original for
+  /// [cacheKey] (the same identity `.lazy` widgets use), then produces the
+  /// XS preview. The caller's file is never moved or deleted. Returns true
+  /// only when the cached copy exists afterwards.
+  Future<bool> seed(String cacheKey, File file, {Size? screenPx}) async {
+    try {
+      final key = keyOf('', cacheKey);
+      if (await cache.get(key, 'svg') != null ||
+          await cache.get(key, 'org') != null) {
+        return true;
+      }
+      if (await _looksSvg(file)) {
+        final f = await cache.put(key, 'svg', await file.readAsBytes());
+        _remember(_id(key, 'svg'), f, svg: true);
+        return true;
+      }
+      final px =
+          screenPx ??
+          PlatformDispatcher.instance.views.firstOrNull?.physicalSize ??
+          Size.zero;
+      await _storeOriginal(key, px, file, copy: true);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// The cached untouched original (or SVG, which is inherently original).
   ({File file, bool svg})? peekOriginal(String url, {String? cacheKey}) {
     final key = keyOf(url, cacheKey);
@@ -453,12 +480,23 @@ class ImageHub {
           source = temp;
         }
         if (await _looksSvg(source)) {
-          final f = await cache.adopt(job.key, 'svg', source);
+          final f = usedLocal
+              ? await cache.put(job.key, 'svg', await source.readAsBytes())
+              : await cache.adopt(job.key, 'svg', source);
           _remember(_id(job.key, 'svg'), f, svg: true);
           return (file: f, svg: true);
         }
-        if (job.original) {
-          return (file: await _adoptOriginal(job, source), svg: false);
+        if (usedLocal || job.original) {
+          // A caller-supplied source also seeds 'org' (by copy) so later
+          // bucket/original requests never need the network.
+          final org = await _adoptOriginal(job, source, copy: usedLocal);
+          if (job.original) return (file: org, svg: false);
+          return (
+            file: await _process(job, org, [
+              for (var x = scheme.count - 1; x >= job.tier; x--) 'b$x',
+            ]),
+            svg: false,
+          );
         }
         return (
           file: await _process(job, source, [
@@ -484,8 +522,19 @@ class ImageHub {
   /// Validates [temp] as a displayable raster source, stores it as the
   /// cached untouched original and produces the XS preview for progressive
   /// display. No bucket variants are produced on this path.
-  Future<File> _adoptOriginal(_Job job, File temp) async {
-    final srcSize = await _resizer.dimensions(temp);
+  Future<File> _adoptOriginal(_Job job, File temp, {bool copy = false}) =>
+      _storeOriginal(job.key, job.screenPx, temp, copy: copy);
+
+  /// Validates and caches [source] as 'org', then emits the XS preview.
+  /// Shared by downloads, local sources and [seed]. [copy] is set for
+  /// caller-owned files, which are copied rather than adopted.
+  Future<File> _storeOriginal(
+    String key,
+    Size screenPx,
+    File source, {
+    bool copy = false,
+  }) async {
+    final srcSize = await _resizer.dimensions(source);
     if (srcSize.width < 4 || srcSize.height < 4) {
       throw CorruptImageException(
         'implausibly small source ${srcSize.width.round()}x${srcSize.height.round()}',
@@ -496,31 +545,38 @@ class ImageHub {
         '${srcSize.width.round()}x${srcSize.height.round()} exceeds $maxPixels pixels',
       );
     }
-    final f = await cache.adopt(job.key, 'org', temp);
-    _remember(_id(job.key, 'org'), f);
+    final f = copy
+        ? await cache.put(key, 'org', await source.readAsBytes())
+        : await cache.adopt(key, 'org', source);
+    _remember(_id(key, 'org'), f);
     // The preview is progressive-only: it must never sink the original.
     try {
-      await _ensureXs(job, f, srcSize);
+      await _ensureXs(key, screenPx, f, srcSize);
     } catch (_) {}
     return f;
   }
 
   /// Produces the XS preview variant if it does not exist yet and emits it
   /// to listeners. Shared by the bucket pipeline and the original path.
-  Future<void> _ensureXs(_Job job, File source, Size srcSize) async {
-    if (await cache.get(job.key, 'xs') != null) return;
+  Future<void> _ensureXs(
+    String key,
+    Size screenPx,
+    File source,
+    Size srcSize,
+  ) async {
+    if (await cache.get(key, 'xs') != null) return;
     final f = await cache.put(
-      job.key,
+      key,
       'xs',
       await _cpu.run(
         () => _resizer.resize(
           source,
           srcSize,
-          xsTier.targetSize(srcSize, job.screenPx),
+          xsTier.targetSize(srcSize, screenPx),
         ),
       ),
     );
-    _remember(_id(job.key, 'xs'), f);
+    _remember(_id(key, 'xs'), f);
   }
 
   /// Produces every variant in [steps] (largest first) directly from [source],
@@ -541,7 +597,7 @@ class ImageHub {
         '${srcSize.width.round()}x${srcSize.height.round()} exceeds $maxPixels pixels',
       );
     }
-    await _ensureXs(job, source, srcSize);
+    await _ensureXs(job.key, job.screenPx, source, srcSize);
     File? result;
     Size? lastTarget;
     List<int>? lastBytes;

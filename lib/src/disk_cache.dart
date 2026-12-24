@@ -89,12 +89,15 @@ class DiskCache {
     }
   }
 
-  /// Adopts [file] as a variant — an atomic rename within the same
-  /// directory when possible, else a copy+delete (cross-volume sources
-  /// like a caller-supplied local file).
+  /// Adopts [file] as a variant — an atomic rename for the cache's own
+  /// temp files, else a copy that leaves the caller's file untouched
+  /// (the package never moves or deletes a file it does not own).
   Future<File> adopt(String key, String variant, File file) async {
     final f = await fileFor(key, variant);
     writtenBytes += await file.length();
+    if (file.parent.path != f.parent.path) {
+      return f.writeAsBytes(await file.readAsBytes(), flush: true);
+    }
     try {
       return await file.rename(f.path);
     } on FileSystemException {

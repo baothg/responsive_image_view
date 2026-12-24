@@ -26,6 +26,7 @@ class ResponsiveImageView extends StatefulWidget {
     this.urlResolver,
     this.localFile,
     this.localSource,
+    this.deleteLocalOnLoad = true,
   }) : assert(
          url != '' || urlResolver == null || cacheKey != null,
          'urlResolver without a url requires cacheKey as the cache identity',
@@ -50,6 +51,7 @@ class ResponsiveImageView extends StatefulWidget {
     this.urlRefresher,
     this.localFile,
     this.localSource,
+    this.deleteLocalOnLoad = true,
   }) : url = '';
 
   final String url;
@@ -64,7 +66,7 @@ class ResponsiveImageView extends StatefulWidget {
   /// Skipped entirely when missing or undecodable (falls back to the
   /// preview/skeleton chain). Once the network image renders, the file is
   /// deleted to free storage (never when it is the same path as the loaded
-  /// target).
+  /// target). Set [deleteLocalOnLoad] to false to keep the file.
   final File? localFile;
 
   /// A local file that IS this url's content (e.g. the photo just uploaded
@@ -72,8 +74,15 @@ class ResponsiveImageView extends StatefulWidget {
   /// and shown as the placeholder like [localFile]. If it cannot be used
   /// (missing, undecodable) the widget falls back to a real download.
   /// WARNING: only set when the file really is the url's content — a wrong
-  /// file poisons the cache until expiry.
+  /// file poisons the cache until expiry. The file itself is never moved
+  /// or deleted by the pipeline; like [localFile] it is deleted after the
+  /// image renders unless [deleteLocalOnLoad] is false.
   final File? localSource;
+
+  /// Whether [localFile]/[localSource] are deleted once the network
+  /// image's first frame renders. Defaults to true for backwards
+  /// compatibility; set false when the app still needs the file.
+  final bool deleteLocalOnLoad;
   final double? width;
   final double? height;
   final BoxFit? fit;
@@ -142,6 +151,13 @@ class ResponsiveImageView extends StatefulWidget {
     skeletonBaseColor: skeletonBaseColor,
     skeletonHighlightColor: skeletonHighlightColor,
   );
+
+  /// Copies [file] into the cache as the original for [cacheKey] — the
+  /// same identity a `.lazy(cacheKey:)` widget uses — so later widgets
+  /// never need a url for this content. The file is never moved or
+  /// deleted. See [ImageHub.seed].
+  static Future<bool> seed(String cacheKey, File file, {Size? screenPx}) =>
+      ImageHub.instance.seed(cacheKey, file, screenPx: screenPx);
 
   @override
   State<ResponsiveImageView> createState() => _ResponsiveImageViewState();
@@ -386,9 +402,11 @@ class _ResponsiveImageViewState extends State<ResponsiveImageView> {
     _notifiedFor = _loadedFor;
     // The network image renders now — release the local placeholder's
     // storage. Guarded so a file that *is* the cached target is kept.
-    for (final local in {widget.localFile, widget.localSource}) {
-      if (local != null && local.path != f.path) {
-        unawaited(local.delete().catchError((_) => local));
+    if (widget.deleteLocalOnLoad) {
+      for (final local in {widget.localFile, widget.localSource}) {
+        if (local != null && local.path != f.path) {
+          unawaited(local.delete().catchError((_) => local));
+        }
       }
     }
     final cb = widget.onLoaded;
