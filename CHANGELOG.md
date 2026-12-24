@@ -1,3 +1,7 @@
+## 0.1.2
+
+* `ResponsiveImageView.isCached(cacheKey)` — static wrapper for the read-only cache check.
+
 ## 0.1.1
 
 * `seed()` no longer waits for running jobs — writes are atomic, so a stalled download can't block it.

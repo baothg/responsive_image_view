@@ -1150,6 +1150,27 @@ void main() {
       req.cancel();
     });
 
+    test('ResponsiveImageView.isCached matches ImageHub.isCached', () async {
+      final hub = ImageHub(
+        cache: DiskCache(directory: dir),
+        downloader: _FailingDownloader(),
+        resizer: _FakeResizer(),
+      );
+      ImageHub.instance = hub;
+      expect(await ResponsiveImageView.isCached('wc'), isFalse);
+      expect(
+        await ResponsiveImageView.isCached('wc'),
+        await hub.isCached('wc'),
+      );
+      final src = File('${dir.path}/wc.png')..writeAsBytesSync([7, 7, 7]);
+      expect(await hub.seed('wc', src), isTrue);
+      expect(await ResponsiveImageView.isCached('wc'), isTrue);
+      expect(
+        await ResponsiveImageView.isCached('wc'),
+        await hub.isCached('wc'),
+      );
+    });
+
     test('isCached is read-only: false before seed, true after', () async {
       final cache = DiskCache(directory: dir);
       final hub = ImageHub(

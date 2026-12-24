@@ -165,6 +165,11 @@ class ResponsiveImageView extends StatefulWidget {
   static Future<bool> seed(String cacheKey, File file, {Size? screenPx}) =>
       ImageHub.instance.seed(cacheKey, file, screenPx: screenPx);
 
+  /// Read-only: is the full content for [cacheKey] cached? See
+  /// [ImageHub.isCached].
+  static Future<bool> isCached(String cacheKey) =>
+      ImageHub.instance.isCached(cacheKey);
+
   @override
   State<ResponsiveImageView> createState() => _ResponsiveImageViewState();
 }
