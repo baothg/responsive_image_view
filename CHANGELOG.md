@@ -1,3 +1,11 @@
+## 0.1.0
+
+* **Breaking**: `deleteLocalOnLoad` now defaults to `false` — caller files are kept. Pass `deleteLocalOnLoad: true` to keep the old behavior.
+* `configure(cacheDirectory:)` for a purge-safe cache location (e.g. application support); `cacheMaxAge`/`cacheMaxBytes` still bound it.
+* Only permanent failures (`ImageNotFoundException`, `CorruptImageException`, `ImageTooLargeException`, `UnsupportedImageException`) are remembered — transient errors retry on the next request.
+* `seed()` waits for a running job of the same key instead of racing it.
+* GitHub Actions: `flutter analyze lib test` + `flutter test` on push/PR.
+
 ## 0.0.3
 
 * `DiskCache.put` writes through a unique temp file per write (concurrent puts could corrupt or fail a rename).

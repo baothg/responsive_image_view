@@ -118,6 +118,10 @@ class ImageHub {
     List<double> bucketThresholds = const [0.2, 0.6, 1.0],
     Color skeletonBaseColor = const Color(0xFFBDBDBD),
     Color skeletonHighlightColor = const Color(0xFFFAFAFA),
+
+    /// Custom cache location — a non-temp folder survives OS cache purges;
+    /// maxAge/maxBytes still bound it.
+    Directory? cacheDirectory,
   }) {
     if (instance._used) {
       throw StateError(
@@ -125,7 +129,11 @@ class ImageHub {
       );
     }
     instance = ImageHub(
-      cache: DiskCache(maxAge: cacheMaxAge, maxBytes: cacheMaxBytes),
+      cache: DiskCache(
+        directory: cacheDirectory,
+        maxAge: cacheMaxAge,
+        maxBytes: cacheMaxBytes,
+      ),
       downloader: Downloader(
         maxBytes: maxDownloadBytes,
         maxAttempts: maxAttempts,
@@ -258,6 +266,16 @@ class ImageHub {
   Future<bool> seed(String cacheKey, File file, {Size? screenPx}) async {
     try {
       final key = keyOf('', cacheKey);
+      // An in-flight job for this key may be producing 'org' already —
+      // wait for it so seed reuses its result instead of racing it.
+      if (_runningKeys.contains(key)) {
+        try {
+          await Future.wait([
+            for (final j in _jobs.values)
+              if (j.key == key) j.completer.future,
+          ]);
+        } catch (_) {}
+      }
       if (await cache.get(key, 'svg') != null ||
           await cache.get(key, 'org') != null) {
         // Seeded content makes any recorded failure for this key stale.
@@ -391,10 +409,17 @@ class ImageHub {
           .then(
             job.completer.complete,
             onError: (Object e, StackTrace st) {
-              if (_failures.length > 200) {
-                _failures.remove(_failures.keys.first);
+              // Only permanent failures are remembered — transient ones
+              // (network, resolver, 5xx) must not block the next request.
+              if (e is ImageNotFoundException ||
+                  e is CorruptImageException ||
+                  e is ImageTooLargeException ||
+                  e is UnsupportedImageException) {
+                if (_failures.length > 200) {
+                  _failures.remove(_failures.keys.first);
+                }
+                _failures[_id(job.key, job.variant)] = (DateTime.now(), e);
               }
-              _failures[_id(job.key, job.variant)] = (DateTime.now(), e);
               job.completer.completeError(e, st);
             },
           )

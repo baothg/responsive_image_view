@@ -26,7 +26,7 @@ class ResponsiveImageView extends StatefulWidget {
     this.urlResolver,
     this.localFile,
     this.localSource,
-    this.deleteLocalOnLoad = true,
+    this.deleteLocalOnLoad = false,
   }) : assert(
          url != '' || urlResolver == null || cacheKey != null,
          'urlResolver without a url requires cacheKey as the cache identity',
@@ -51,7 +51,7 @@ class ResponsiveImageView extends StatefulWidget {
     this.urlRefresher,
     this.localFile,
     this.localSource,
-    this.deleteLocalOnLoad = true,
+    this.deleteLocalOnLoad = false,
   }) : url = '';
 
   final String url;
@@ -65,8 +65,8 @@ class ResponsiveImageView extends StatefulWidget {
   /// frame decodes — e.g. a just-captured photo awaiting its uploaded copy.
   /// Skipped entirely when missing or undecodable (falls back to the
   /// preview/skeleton chain). Once the network image renders, the file is
-  /// deleted to free storage (never when it is the same path as the loaded
-  /// target). Set [deleteLocalOnLoad] to false to keep the file.
+  /// target). Pass [deleteLocalOnLoad]: true to delete it once the image
+  /// renders (kept for the pre-0.1.0 behavior).
   final File? localFile;
 
   /// A local file that IS this url's content (e.g. the photo just uploaded
@@ -75,13 +75,13 @@ class ResponsiveImageView extends StatefulWidget {
   /// (missing, undecodable) the widget falls back to a real download.
   /// WARNING: only set when the file really is the url's content — a wrong
   /// file poisons the cache until expiry. The file itself is never moved
-  /// or deleted by the pipeline; like [localFile] it is deleted after the
-  /// image renders unless [deleteLocalOnLoad] is false.
+  /// or deleted by the pipeline; like [localFile] it is only deleted after
+  /// the image renders when [deleteLocalOnLoad] is true.
   final File? localSource;
 
   /// Whether [localFile]/[localSource] are deleted once the network
-  /// image's first frame renders. Defaults to true for backwards
-  /// compatibility; set false when the app still needs the file.
+  /// image's first frame renders. Defaults to false — caller files are
+  /// kept. Pass true to opt in to the pre-0.1.0 cleanup behavior.
   final bool deleteLocalOnLoad;
   final double? width;
   final double? height;
@@ -138,6 +138,11 @@ class ResponsiveImageView extends StatefulWidget {
     List<double> bucketThresholds = const [0.2, 0.6, 1.0],
     Color skeletonBaseColor = const Color(0xFFBDBDBD),
     Color skeletonHighlightColor = const Color(0xFFFAFAFA),
+
+    /// Custom cache location. A non-temp folder (e.g. application support)
+    /// survives OS cache purges; [cacheMaxAge]/[cacheMaxBytes] still bound
+    /// its size. Defaults to the temporary directory.
+    Directory? cacheDirectory,
   }) => ImageHub.configure(
     maxDownloads: maxDownloads,
     maxProcessing: maxProcessing,
@@ -150,6 +155,7 @@ class ResponsiveImageView extends StatefulWidget {
     bucketThresholds: bucketThresholds,
     skeletonBaseColor: skeletonBaseColor,
     skeletonHighlightColor: skeletonHighlightColor,
+    cacheDirectory: cacheDirectory,
   );
 
   /// Copies [file] into the cache as the original for [cacheKey] — the

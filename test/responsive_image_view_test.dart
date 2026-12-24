@@ -73,8 +73,8 @@ class _RawDownloader extends Downloader {
   }
 }
 
-class _FailingDownloader extends Downloader {
-  static int calls = 0;
+class _FlakyDownloader extends Downloader {
+  int calls = 0;
   @override
   Future<void> download(
     String url,
@@ -82,6 +82,31 @@ class _FailingDownloader extends Downloader {
     UrlRefresher? refresher,
   }) async {
     calls++;
+    if (calls == 1) throw DownloadException('boom', 500);
+    await target.writeAsBytes(utf8.encode('ok'));
+  }
+}
+
+class _NotFoundDownloader extends Downloader {
+  int calls = 0;
+  @override
+  Future<void> download(
+    String url,
+    File target, {
+    UrlRefresher? refresher,
+  }) async {
+    calls++;
+    throw ImageNotFoundException(404, url: url);
+  }
+}
+
+class _FailingDownloader extends Downloader {
+  @override
+  Future<void> download(
+    String url,
+    File target, {
+    UrlRefresher? refresher,
+  }) async {
     throw DownloadException('boom', 500);
   }
 }
@@ -552,9 +577,10 @@ void main() {
     });
 
     test('failed image is not re-downloaded until invalidated', () async {
+      final nf = _NotFoundDownloader();
       final hub = ImageHub(
         cache: DiskCache(directory: dir),
-        downloader: _FailingDownloader(),
+        downloader: nf,
         resizer: _FakeResizer(),
       );
       const px = Size(1200, 2400);
@@ -564,10 +590,10 @@ void main() {
           .then((_) {}, onError: (_) {});
       await attempt();
       await attempt();
-      expect(_FailingDownloader.calls, 1);
+      expect(nf.calls, 1); // permanent failures stay remembered
       await hub.invalidate('u', 0, cacheKey: 'f');
       await attempt();
-      expect(_FailingDownloader.calls, 2);
+      expect(nf.calls, 2);
     });
 
     test('configure replaces the singleton and rejects late calls', () async {
@@ -1038,23 +1064,86 @@ void main() {
     });
 
     test('a failed seed keeps the failure block', () async {
+      final nf = _NotFoundDownloader();
       final hub = ImageHub(
         cache: DiskCache(directory: dir),
-        downloader: _FailingDownloader(),
+        downloader: nf,
         resizer: _FakeResizer(),
       );
       const px = Size(1200, 2400);
       await expectLater(
         hub.request('u', 0, px, cacheKey: 'sk2').future,
-        throwsA(isA<DownloadException>()),
+        throwsA(isA<ImageNotFoundException>()),
       );
       expect(await hub.seed('sk2', File('/nonexistent/x.png')), isFalse);
-      final before = _FailingDownloader.calls;
       await expectLater(
         hub.request('u', 0, px, cacheKey: 'sk2').future,
+        throwsA(isA<ImageNotFoundException>()),
+      );
+      expect(nf.calls, 1); // still blocked, no retry
+    });
+
+    test('configure(cacheDirectory:) writes files into that dir', () async {
+      final custom = Directory.systemTemp.createTempSync('ri_cfg');
+      ImageHub.instance = ImageHub(); // unused: configure is allowed
+      ImageHub.configure(cacheDirectory: custom);
+      await ImageHub.instance.cache.put('cd', 'org', [1, 2, 3]);
+      final files = custom.listSync().whereType<File>().toList();
+      expect(files.map((f) => f.uri.pathSegments.last), contains('cd_org.img'));
+    });
+
+    test('transient 500 failures are not remembered; 404s are', () async {
+      final flaky = _FlakyDownloader();
+      var hub = ImageHub(
+        cache: DiskCache(directory: dir),
+        downloader: flaky,
+        resizer: _FakeResizer(),
+      );
+      const px = Size(1200, 2400);
+      await expectLater(
+        hub.request('u', 0, px, cacheKey: 't1').future,
         throwsA(isA<DownloadException>()),
       );
-      expect(_FailingDownloader.calls, before); // still blocked, no retry
+      // Retry right away: a 500 must not be blocked by failureTtl.
+      final r = await hub.request('u', 0, px, cacheKey: 't1').future;
+      expect(r.svg, isFalse);
+      expect(flaky.calls, 2);
+
+      final nf = _NotFoundDownloader();
+      hub = ImageHub(
+        cache: DiskCache(directory: dir),
+        downloader: nf,
+        resizer: _FakeResizer(),
+      );
+      await expectLater(
+        hub.request('u', 0, px, cacheKey: 't2').future,
+        throwsA(isA<ImageNotFoundException>()),
+      );
+      await expectLater(
+        hub.request('u', 0, px, cacheKey: 't2').future,
+        throwsA(isA<ImageNotFoundException>()),
+      );
+      expect(nf.calls, 1); // still remembered: no second download
+    });
+
+    test('seed waits for a running job of the same key', () async {
+      final rs = _FakeResizer();
+      final hub = ImageHub(
+        cache: DiskCache(directory: dir),
+        downloader: _FakeDownloader(), // slow write -> job in flight
+        resizer: rs,
+      );
+      const px = Size(1200, 2400);
+      final req = hub.request('u', 0, px, cacheKey: 'sj');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final src = File('${dir.path}/sj.png')..writeAsBytesSync([7, 7, 7]);
+      final seeded = hub.seed('sj', src);
+      await Future.wait([req.future.then((_) {}), seeded]);
+      expect(await seeded, isTrue);
+      // xs + 3 buckets exactly once — seed did not redo the resize work.
+      expect(rs.sizes.length, 4);
+      final key = DiskCache.hash('sj');
+      expect(await hub.cache.get(key, 'org'), isNotNull);
     });
 
     test('cancelled queued job is dropped', () async {
@@ -1700,6 +1789,7 @@ void main() {
                 width: 72,
                 height: 72,
                 localFile: local,
+                deleteLocalOnLoad: true,
               ),
             ),
           ),
@@ -1822,7 +1912,7 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('deleteLocalOnLoad: false keeps the local file', (t) async {
+  testWidgets('default deleteLocalOnLoad keeps the local file', (t) async {
     final dir = Directory.systemTemp.createTempSync('ri_dl');
     addTearDown(() => dir.deleteSync(recursive: true));
     final png = img.encodePng(img.Image(width: 8, height: 8));
@@ -1849,7 +1939,6 @@ void main() {
               width: 72,
               height: 72,
               localFile: local,
-              deleteLocalOnLoad: false,
             ),
           ),
         ),
