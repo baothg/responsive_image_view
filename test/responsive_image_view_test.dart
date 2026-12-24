@@ -1003,6 +1003,60 @@ void main() {
       },
     );
 
+    test('concurrent puts do not share a temp file', () async {
+      final cache = DiskCache(directory: dir);
+      final a = List<int>.filled(200 * 1024, 0xAA);
+      final b = List<int>.filled(200 * 1024, 0xBB);
+      await Future.wait([cache.put('k', 'org', a), cache.put('k', 'org', b)]);
+      final f = await cache.get('k', 'org');
+      final bytes = await f!.readAsBytes();
+      // One writer won wholesale — the file is never a mix of both.
+      expect(bytes.every((x) => x == bytes.first), isTrue);
+      final leftovers = await dir
+          .list()
+          .where((e) => e.path.endsWith('.tmp'))
+          .toList();
+      expect(leftovers, isEmpty);
+    });
+
+    test('seed clears the recorded failure for its key', () async {
+      final hub = ImageHub(
+        cache: DiskCache(directory: dir),
+        downloader: _FailingDownloader(),
+        resizer: _FakeResizer(),
+      );
+      const px = Size(1200, 2400);
+      await expectLater(
+        hub.request('u', 0, px, cacheKey: 'sk').future,
+        throwsA(isA<DownloadException>()),
+      );
+      final src = File('${dir.path}/src.png')..writeAsBytesSync([7, 7, 7]);
+      expect(await hub.seed('sk', src), isTrue);
+      // Succeeds immediately — well inside failureTtl.
+      final r = await hub.request('u', 0, px, cacheKey: 'sk').future;
+      expect(r.svg, isFalse);
+    });
+
+    test('a failed seed keeps the failure block', () async {
+      final hub = ImageHub(
+        cache: DiskCache(directory: dir),
+        downloader: _FailingDownloader(),
+        resizer: _FakeResizer(),
+      );
+      const px = Size(1200, 2400);
+      await expectLater(
+        hub.request('u', 0, px, cacheKey: 'sk2').future,
+        throwsA(isA<DownloadException>()),
+      );
+      expect(await hub.seed('sk2', File('/nonexistent/x.png')), isFalse);
+      final before = _FailingDownloader.calls;
+      await expectLater(
+        hub.request('u', 0, px, cacheKey: 'sk2').future,
+        throwsA(isA<DownloadException>()),
+      );
+      expect(_FailingDownloader.calls, before); // still blocked, no retry
+    });
+
     test('cancelled queued job is dropped', () async {
       final dl = _FakeDownloader();
       final hub = ImageHub(

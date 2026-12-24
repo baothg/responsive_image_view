@@ -260,11 +260,14 @@ class ImageHub {
       final key = keyOf('', cacheKey);
       if (await cache.get(key, 'svg') != null ||
           await cache.get(key, 'org') != null) {
+        // Seeded content makes any recorded failure for this key stale.
+        _failures.removeWhere((id, _) => id.startsWith('${key}_'));
         return true;
       }
       if (await _looksSvg(file)) {
         final f = await cache.put(key, 'svg', await file.readAsBytes());
         _remember(_id(key, 'svg'), f, svg: true);
+        _failures.removeWhere((id, _) => id.startsWith('${key}_'));
         return true;
       }
       final px =
@@ -272,6 +275,7 @@ class ImageHub {
           PlatformDispatcher.instance.views.firstOrNull?.physicalSize ??
           Size.zero;
       await _storeOriginal(key, px, file, copy: true);
+      _failures.removeWhere((id, _) => id.startsWith('${key}_'));
       return true;
     } catch (_) {
       return false;

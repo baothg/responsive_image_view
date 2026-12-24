@@ -110,11 +110,15 @@ class DiskCache {
   /// Atomically stores [bytes].
   Future<File> put(String key, String variant, List<int> bytes) async {
     final f = await fileFor(key, variant);
-    final tmp = File('${f.path}.tmp');
+    // A unique temp per write: concurrent puts (e.g. seed() racing a job)
+    // must not share a staging file.
+    final tmp = File('${f.path}.${_tmpSeq++}.tmp');
     await tmp.writeAsBytes(bytes, flush: true);
     writtenBytes += bytes.length;
     return tmp.rename(f.path);
   }
+
+  static int _tmpSeq = 0;
 
   Future<File> tempFile(String name) async =>
       File('${(await directory).path}/$name.tmp');

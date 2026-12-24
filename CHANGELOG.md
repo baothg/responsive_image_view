@@ -1,3 +1,9 @@
+## 0.0.3
+
+* `DiskCache.put` writes through a unique temp file per write (concurrent puts could corrupt or fail a rename).
+* `seed()` clears recorded failures for its key on success.
+* example: `sdk: ^3.12.2` so root `flutter pub get` works on Dart 3.12.
+
 ## 0.0.2
 
 * `ImageHub.seed` / `ResponsiveImageView.seed`: copy a local file into the
